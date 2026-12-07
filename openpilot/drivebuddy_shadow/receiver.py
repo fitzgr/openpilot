@@ -11,6 +11,7 @@ import hmac
 import json
 import os
 import threading
+from collections import deque
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -65,10 +66,39 @@ def make_handler(token, log_path, blindspot_provider=None):
             return bool(token) and hmac.compare_digest(supplied, token)
 
         def do_GET(self):
-            if self.path not in ("/v1/status", "/v1/blindspots"):
+            if self.path not in ("/v1/status", "/v1/blindspots", "/v1/console"):
                 return self.respond(404, {"error": "unknown path", "appliedToVehicle": False})
             if not self.authorized():
                 return self.respond(401, {"error": "unauthorized", "appliedToVehicle": False})
+            if self.path == "/v1/console":
+                # Bounded receiver diagnostic tail only; never expose arbitrary OS logs.
+                try:
+                    with Path(log_path).open("r", encoding="utf-8") as stream:
+                        tail = list(deque(stream, maxlen=30))
+                except FileNotFoundError:
+                    tail = []
+                except OSError:
+                    return self.respond(503, {"error": "receiver log unavailable", "appliedToVehicle": False})
+                entries = []
+                for line in tail:
+                    try:
+                        item = json.loads(line)
+                        advisory = item.get("advisory", {})
+                        entries.append({
+                            "receivedAtMs": item.get("receivedAtMs"),
+                            "source": advisory.get("source"),
+                            "postedSpeedKph": advisory.get("postedSpeedKph"),
+                            "targetSpeedKph": advisory.get("targetSpeedKph"),
+                        })
+                    except (ValueError, AttributeError, TypeError):
+                        continue
+                return self.respond(200, {
+                    "schema": "drivebuddy.receiver_console.v1",
+                    "mode": "shadow_only",
+                    "appliedToVehicle": False,
+                    "source": "receiver_advisory_log",
+                    "entries": entries,
+                })
             if self.path == "/v1/blindspots":
                 snapshot = blindspot_provider() if blindspot_provider is not None else None
                 if not snapshot or not snapshot.get("available"):
