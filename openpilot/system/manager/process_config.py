@@ -52,6 +52,11 @@ def qcomgps(started: bool, params: Params, CP: car.CarParams) -> bool:
 def always_run(started: bool, params: Params, CP: car.CarParams) -> bool:
   return True
 
+
+def drivebuddy_enabled(started: bool, params: Params, CP: car.CarParams) -> bool:
+  # Explicit local opt-in. Never start the experimental listener on other installs.
+  return os.path.isfile("/data/drivebuddy-test/enable") and os.path.isfile("/data/drivebuddy-test/token")
+
 def only_onroad(started: bool, params: Params, CP: car.CarParams) -> bool:
   return started
 
@@ -75,8 +80,7 @@ procs = [
   NativeProcess("stream_encoderd", "openpilot/system/loggerd", ["./encoderd", "--stream"], or_(livestream, notcar)),
   PythonProcess("logmessaged", "openpilot.system.logmessaged", always_run),
   # Experimental Drive Buddy bridge, disabled by default; never writes vehicle controls.
-  PythonProcess("drivebuddy_shadow", "openpilot.drivebuddy_shadow.bridge", always_run,
-                enabled=os.getenv("DRIVEBUDDY_SHADOW_ENABLED") == "1"),
+  PythonProcess("drivebuddy_shadow", "openpilot.drivebuddy_shadow.bridge", drivebuddy_enabled),
 
   NativeProcess("camerad", "openpilot/system/camerad", ["./camerad"], or_(driverview, livestream), enabled=not WEBCAM),
   PythonProcess("webcamerad", "openpilot.system.camerad.webcam.camerad", driverview, enabled=WEBCAM),
