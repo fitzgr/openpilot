@@ -137,7 +137,7 @@ bridge.main()
           self.assertFalse(read_status(endpoint="telemetry")["available"])
           request = Request("http://127.0.0.1:8765/v1/cruise-preview", headers={"X-DriveBuddy-Token": TOKEN},
                             data=json.dumps({"schema": SCHEMA, "mode": "shadow_only", "appliedToVehicle": False,
-                                             "deltaKph": -1, "requestId": "smoke", "timestampMs": int(time.time() * 1000)}).encode())
+                                             "deltaKph": -1, "requestId": str(uuid4()), "timestampMs": int(time.time() * 1000)}).encode())
           with urlopen(request, timeout=1) as response:
             self.assertEqual(json.load(response)["schema"], ACK_SCHEMA)
           self.assertEqual(read_receipt_label(config_dir / RECEIPT_FILENAME), "Drive Buddy test received  -1 km/h")

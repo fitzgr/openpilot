@@ -143,7 +143,7 @@ class HTTPReceiverTests(unittest.TestCase):
     def test_display_only_cruise_receipt(self):
         path = self.endpoint + "/v1/cruise-preview"
         payload = {"schema": SCHEMA, "mode": "shadow_only", "timestampMs": int(time.time() * 1000),
-                   "appliedToVehicle": False, "requestId": "test-123"}
+                   "appliedToVehicle": False, "requestId": "a73a6e0a-7474-4a31-a235-c38171ef4930"}
 
         def post(overrides, token=self.token):
             return urlopen(Request(path, data=json.dumps(payload | overrides).encode(),
@@ -154,7 +154,8 @@ class HTTPReceiverTests(unittest.TestCase):
         self.assertEqual(error.exception.code, 401)
         for update in ({"deltaKph": True}, {"deltaKph": 2}, {"deltaKph": "1"},
                        {"deltaKph": 1, "mode": "control"}, {"deltaKph": 1, "timestampMs": 0},
-                       {"deltaKph": 1, "targetSpeedKph": 80}):
+                       {"deltaKph": 1, "targetSpeedKph": 80}, {"deltaKph": 1, "appliedToVehicle": True},
+                       {"deltaKph": 1, "requestId": "invalid"}):
             with self.subTest(update=update), self.assertRaises(HTTPError) as error:
                 post(update)
             self.assertEqual(error.exception.code, 400)

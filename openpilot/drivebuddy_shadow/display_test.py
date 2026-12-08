@@ -1,9 +1,9 @@
 """Bounded receipt shared by the bridge and the offroad comma four home screen."""
 import json
 import os
-import re
 import tempfile
 import time
+from uuid import UUID
 from pathlib import Path
 
 CONFIG_DIR = Path("/data/drivebuddy-test")
@@ -20,8 +20,8 @@ def validate_display_test(payload):
     if payload["schema"] != SCHEMA or payload["mode"] != "shadow_only" or payload["appliedToVehicle"] is not False:
         raise ValueError("unsupported display test schema or mode")
     request_id = payload["requestId"]
-    if not isinstance(request_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", request_id):
-        raise ValueError("invalid requestId")
+    if not isinstance(request_id, str) or len(request_id) != 36 or str(UUID(request_id)) != request_id:
+        raise ValueError("canonical UUID requestId required")
     delta = payload["deltaKph"]
     if type(delta) is not int or delta not in (-1, 1):
         raise ValueError("deltaKph must be +1 or -1")
