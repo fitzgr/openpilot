@@ -17,8 +17,12 @@ def main():
   token = token_path.read_text(encoding="utf-8").strip() if token_path.is_file() else ""
   if len(token) < 16:
     raise RuntimeError("DRIVEBUDDY_SHADOW_TOKEN must contain at least 16 characters")
-  serve("0.0.0.0", 8765, token, "/tmp/drivebuddy-shadow-advisories.jsonl", read_carstate=True,
-        receipt_writer=partial(write_receipt, path=CONFIG_DIR / RECEIPT_FILENAME))
+  try:
+    serve("0.0.0.0", 8765, token, "/tmp/drivebuddy-shadow-advisories.jsonl", read_carstate=True,
+          receipt_writer=partial(write_receipt, path=CONFIG_DIR / RECEIPT_FILENAME))
+  except KeyboardInterrupt:
+    # NativeProcess sends SIGINT for a normal managed stop.
+    pass
 
 
 if __name__ == "__main__":
