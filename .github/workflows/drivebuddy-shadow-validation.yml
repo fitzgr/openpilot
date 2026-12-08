@@ -3,6 +3,7 @@ on:
   push:
     branches:
       - test/drivebuddy-release-mici
+      - feature/drivebuddy-live-vehicle-stream
   pull_request:
     paths:
       - 'openpilot/drivebuddy_shadow/**'

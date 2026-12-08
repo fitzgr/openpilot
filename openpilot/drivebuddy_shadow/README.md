@@ -30,8 +30,9 @@ vendored opendbc and msgq. The bridge is off by default.
 ## Stage 1 validation
 
 The branch workflow runs the shadow HTTP protocol tests and a Linux host
-integration test. The integration test starts and restarts the real
-`PythonProcess` launcher, uses the host-built msgq extension and release
+integration test. The integration test checks both opt-in files and the exact
+device command, then starts and restarts the real `NativeProcess` launcher
+with the host Python and a test bootstrap. It uses the host-built msgq extension and release
 Cap'n Proto schemas, and sends synthetic `carState` messages to the bridge.
 A temporary file supplies serialized `CarParams` in place of the device's
 ARM64 Params library. The test checks Toyota capability, both sides, invalid
@@ -83,6 +84,47 @@ On the disconnected bench, authenticated `/v1/telemetry` should also return
 approved vehicle-connected check, open **Live Vehicle Telemetry** and confirm
 fresh timestamps and expected readings. An omitted blind-spot field means the
 capability was unconfirmed.
+
+## Update an existing device checkout
+
+The manager starts the bridge from the checkout root with
+`/usr/local/venv/bin/python3 -m openpilot.drivebuddy_shadow.bridge`. The
+device venv supplies Cap'n Proto. The existing enable and token files still
+control opt-in and authentication.
+
+Keep the vehicle parked, ignition off and openpilot disengaged throughout the
+update. Restarting the `comma` service restarts the manager and can interrupt
+openpilot and its managed processes.
+
+On the device, confirm that `db` points to the Drive Buddy fork and the
+checkout is clean and on the feature branch. Then fetch and fast-forward.
+
+```sh
+cd /data/openpilot
+git remote get-url db
+git status --short --branch
+git branch --show-current
+# Continue only on feature/drivebuddy-live-vehicle-stream with a clean checkout.
+git fetch db refs/heads/feature/drivebuddy-live-vehicle-stream &&
+  git merge --ff-only FETCH_HEAD
+git rev-parse HEAD
+```
+
+Stop any manually started bridge with Ctrl-C in its launch terminal. If it
+was backgrounded, use `pgrep -af '[o]penpilot.drivebuddy_shadow.bridge'` to
+identify it and send `kill -TERM PID` to the confirmed manual process. Run
+`sudo ss -ltnp 'sport = :8765'` and continue only when no process is listening
+on that port. A competing listener can make the managed bridge fail to bind.
+
+```sh
+sudo systemctl restart comma
+systemctl is-active comma
+pgrep -af '[o]penpilot.drivebuddy_shadow.bridge'
+sudo ss -ltnp 'sport = :8765'
+```
+
+With both opt-in files present, wait for one bridge process using the venv
+and one listener on port 8765, then verify telemetry from Drive Buddy.
 
 ## Roll back
 

@@ -80,7 +80,8 @@ procs = [
   NativeProcess("stream_encoderd", "openpilot/system/loggerd", ["./encoderd", "--stream"], or_(livestream, notcar)),
   PythonProcess("logmessaged", "openpilot.system.logmessaged", always_run),
   # Experimental Drive Buddy bridge, disabled by default; never writes vehicle controls.
-  PythonProcess("drivebuddy_shadow", "openpilot.drivebuddy_shadow.bridge", drivebuddy_enabled),
+  # Exec the device venv for capnp instead of inheriting the manager's interpreter.
+  NativeProcess("drivebuddy_shadow", ".", ["/usr/local/venv/bin/python3", "-m", "openpilot.drivebuddy_shadow.bridge"], drivebuddy_enabled),
 
   NativeProcess("camerad", "openpilot/system/camerad", ["./camerad"], or_(driverview, livestream), enabled=not WEBCAM),
   PythonProcess("webcamerad", "openpilot.system.camerad.webcam.camerad", driverview, enabled=WEBCAM),

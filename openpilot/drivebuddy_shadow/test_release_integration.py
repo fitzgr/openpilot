@@ -8,6 +8,7 @@ import importlib
 import json
 import os
 from pathlib import Path
+import sys
 import tempfile
 import time
 from types import ModuleType
@@ -20,7 +21,6 @@ from uuid import uuid4
 import openpilot.cereal.messaging as messaging
 from opendbc.car.structs import CarParams
 from opendbc.car.toyota.values import ToyotaFlags
-from openpilot.drivebuddy_shadow import bridge
 
 
 TOKEN = "release-smoke-test-token"
@@ -31,33 +31,59 @@ class ReleaseBridgeTest(unittest.TestCase):
     with tempfile.TemporaryDirectory() as directory:
       params_file = Path(directory) / "CarParams"
       params_module = ModuleType("openpilot.common.params")
+      params_module.Params = object  # Manager imports the type without opening Params.
+      # Exec starts a fresh interpreter, so install the host fixtures in the child.
+      bootstrap = Path(directory) / "start_bridge.py"
+      bootstrap.write_text("""\
+import sys
+from pathlib import Path
+from types import ModuleType
 
-      class Params:
-        def get(self, key, block=False):
-          if key != "CarParams" or block:
-            raise AssertionError((key, block))
-          try:
-            return params_file.read_bytes()
-          except FileNotFoundError:
-            return None
+from openpilot.drivebuddy_shadow import bridge
 
-      params_module.Params = Params
+bridge.CONFIG_DIR = Path(__file__).parent
+
+class Params:
+  def get(self, key, block=False):
+    if key != "CarParams" or block:
+      raise AssertionError((key, block))
+    path = bridge.CONFIG_DIR / key
+    try:
+      return path.read_bytes()
+    except FileNotFoundError:
+      return None
+
+params_module = ModuleType("openpilot.common.params")
+params_module.Params = Params
+sys.modules[params_module.__name__] = params_module
+bridge.main()
+""", encoding="utf-8")
       prefix = "drivebuddy-test-" + uuid4().hex
       shm_path = Path("/dev/shm", "msgq_" + prefix)
       shm_path.mkdir()
       self.addCleanup(shm_path.rmdir)
       self.addCleanup((shm_path / "carState").unlink, missing_ok=True)
       config_dir = Path(directory)
-      with patch.dict(os.environ, OPENPILOT_PREFIX=prefix), \
-           patch.dict("sys.modules", {"openpilot.common.params": params_module}), \
-           patch.object(bridge, "CONFIG_DIR", config_dir):
+      pythonpath = os.pathsep.join(filter(None, (str(Path.cwd()), os.environ.get("PYTHONPATH"))))
+      with patch.dict(os.environ, OPENPILOT_PREFIX=prefix, PYTHONPATH=pythonpath), \
+           patch.dict("sys.modules", {"openpilot.common.params": params_module}):
         config = importlib.import_module("openpilot.system.manager.process_config")
-        process = config.managed_processes["drivebuddy_shadow"]
+        native_process = importlib.import_module("openpilot.system.manager.process").NativeProcess
+        configured = config.managed_processes["drivebuddy_shadow"]
+        self.assertIsInstance(configured, native_process)
+        self.assertEqual(configured.cwd, ".")
+        self.assertEqual(configured.cmdline, ["/usr/local/venv/bin/python3", "-m", "openpilot.drivebuddy_shadow.bridge"])
+        process = native_process(configured.name, configured.cwd, [sys.executable, str(bootstrap)], configured.should_run)
         with patch.object(config.os.path, "isfile", side_effect=lambda path: (config_dir / Path(path).name).is_file()):
           self.assertFalse(process.should_run(False, None, None))
           (config_dir / "token").write_text(TOKEN, encoding="utf-8")
+          self.assertFalse(process.should_run(False, None, None))
           (config_dir / "enable").touch()
           self.assertTrue(process.should_run(False, None, None))
+          self.assertTrue(process.should_run(True, None, None))
+          (config_dir / "token").unlink()
+          self.assertFalse(process.should_run(True, None, None))
+          (config_dir / "token").write_text(TOKEN, encoding="utf-8")
         publisher = messaging.PubMaster(["carState"])
 
         def set_params(brand, flags, not_car=False):
