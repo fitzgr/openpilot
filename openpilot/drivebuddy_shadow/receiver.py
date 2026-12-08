@@ -16,6 +16,8 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+from openpilot.drivebuddy_shadow.display_test import validate_display_test
+
 MAX_BODY_BYTES = 4096
 FIXED_OFFSET_KPH = 8
 
@@ -56,7 +58,7 @@ def validate(payload, now_ms=None):
     }
 
 
-def make_handler(token, log_path, blindspot_provider=None, telemetry_provider=None):
+def make_handler(token, log_path, blindspot_provider=None, telemetry_provider=None, receipt_writer=None):
     lock = threading.Lock()
     last_message = {"record": None}
 
@@ -66,10 +68,20 @@ def make_handler(token, log_path, blindspot_provider=None, telemetry_provider=No
             return bool(token) and hmac.compare_digest(supplied.encode("utf-8"), token.encode("utf-8"))
 
         def do_GET(self):
-            if self.path not in ("/v1/status", "/v1/blindspots", "/v1/console", "/v1/telemetry"):
+            if self.path not in ("/v1/status", "/v1/blindspots", "/v1/console", "/v1/telemetry", "/v1/sign-suggestions"):
                 return self.respond(404, {"error": "unknown path", "appliedToVehicle": False})
             if not self.authorized():
                 return self.respond(401, {"error": "unauthorized", "appliedToVehicle": False})
+            if self.path == "/v1/sign-suggestions":
+                return self.respond(200, {
+                    "schema": "drivebuddy.sign_suggestions.v1",
+                    "mode": "shadow_only",
+                    "appliedToVehicle": False,
+                    "available": False,
+                    "reason": "detector_unavailable",
+                    "source": "unavailable",
+                    "suggestions": [],
+                })
             if self.path == "/v1/telemetry":
                 try:
                     snapshot = telemetry_provider() if telemetry_provider is not None else None
@@ -160,7 +172,7 @@ def make_handler(token, log_path, blindspot_provider=None, telemetry_provider=No
             })
 
         def do_POST(self):
-            if self.path != "/v1/advisory":
+            if self.path not in ("/v1/advisory", "/v1/cruise-preview"):
                 return self.respond(404, {"error": "unknown path", "appliedToVehicle": False})
             if not self.authorized():
                 return self.respond(401, {"error": "unauthorized", "appliedToVehicle": False})
@@ -169,6 +181,13 @@ def make_handler(token, log_path, blindspot_provider=None, telemetry_provider=No
                 if not 0 < length <= MAX_BODY_BYTES:
                     raise ValueError("body size invalid")
                 payload = json.loads(self.rfile.read(length))
+                if self.path == "/v1/cruise-preview":
+                    result = validate_display_test(payload)
+                    if receipt_writer is None:
+                        return self.respond(503, {"error": "display test unavailable", "appliedToVehicle": False})
+                    with lock:
+                        receipt_writer(result)
+                    return self.respond(200, result)
                 result = validate(payload)
                 record = {
                     "receivedAtMs": int(time.time() * 1000),
@@ -183,7 +202,8 @@ def make_handler(token, log_path, blindspot_provider=None, telemetry_provider=No
             except (ValueError, TypeError, UnicodeDecodeError, json.JSONDecodeError) as ex:
                 return self.respond(400, {"error": str(ex), "appliedToVehicle": False})
             except OSError:
-                return self.respond(500, {"error": "unable to write advisory log", "appliedToVehicle": False})
+                error = "unable to save receipt" if self.path == "/v1/cruise-preview" else "unable to write advisory log"
+                return self.respond(500, {"error": error, "appliedToVehicle": False})
             print(json.dumps(record, separators=(",", ":")), flush=True)
             return self.respond(200, result)
 
@@ -202,7 +222,7 @@ def make_handler(token, log_path, blindspot_provider=None, telemetry_provider=No
     return Handler
 
 
-def serve(host, port, token, log_path, read_carstate=False):
+def serve(host, port, token, log_path, read_carstate=False, receipt_writer=None):
     reader = None
     if read_carstate:
         from openpilot.drivebuddy_shadow.comma_carstate_reader import CommaCarStateReader
@@ -212,7 +232,7 @@ def serve(host, port, token, log_path, read_carstate=False):
         except Exception as exc:
             print(f"Drive Buddy carState unavailable ({type(exc).__name__})", flush=True)
     handler = make_handler(token, log_path, reader.snapshot if reader else None,
-                           reader.telemetry_snapshot if reader else None)
+                           reader.telemetry_snapshot if reader else None, receipt_writer=receipt_writer)
     with ThreadingHTTPServer((host, port), handler) as server:
         if reader is None:
             server.serve_forever()

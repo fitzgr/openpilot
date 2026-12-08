@@ -3,11 +3,10 @@
 Vehicle control and CAN writers are intentionally not imported or accessed.
 Requires local opt-in and token files under /data/drivebuddy-test.
 """
-from pathlib import Path
+from functools import partial
 
+from openpilot.drivebuddy_shadow.display_test import CONFIG_DIR, RECEIPT_FILENAME, write_receipt
 from openpilot.drivebuddy_shadow.receiver import serve
-
-CONFIG_DIR = Path("/data/drivebuddy-test")
 
 
 def main():
@@ -18,7 +17,8 @@ def main():
   token = token_path.read_text(encoding="utf-8").strip() if token_path.is_file() else ""
   if len(token) < 16:
     raise RuntimeError("DRIVEBUDDY_SHADOW_TOKEN must contain at least 16 characters")
-  serve("0.0.0.0", 8765, token, "/tmp/drivebuddy-shadow-advisories.jsonl", read_carstate=True)
+  serve("0.0.0.0", 8765, token, "/tmp/drivebuddy-shadow-advisories.jsonl", read_carstate=True,
+        receipt_writer=partial(write_receipt, path=CONFIG_DIR / RECEIPT_FILENAME))
 
 
 if __name__ == "__main__":

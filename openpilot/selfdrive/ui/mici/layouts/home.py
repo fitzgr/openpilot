@@ -14,6 +14,7 @@ from openpilot.system.ui.widgets.label import UnifiedLabel, gui_label
 from openpilot.system.ui.lib.application import gui_app, FontWeight, MousePos, TextAlignment, TextAlignmentVertical
 from openpilot.selfdrive.ui.ui_state import ui_state, ChestnutState
 from openpilot.common.version import RELEASE_BRANCHES
+from openpilot.drivebuddy_shadow.display_test import CONFIG_DIR, read_receipt_label
 
 HEAD_BUTTON_FONT_SIZE = 40
 HOME_PADDING = 8
@@ -132,6 +133,8 @@ class MiciHomeLayout(Widget):
     self._is_pressed_prev = False
 
     self._version_text = self._get_version_text()
+    self._drivebuddy_receipt = ""
+    self._drivebuddy_next_check = 0.0
 
     self._experimental_icon = IconWidget("icons_mici/experimental_mode.png", (48, 48))
     self._usb_icon = IconWidget("icons_mici/usb.png", (62, 40))
@@ -244,6 +247,20 @@ class MiciHomeLayout(Widget):
         self._version_commit_label.set_text(self._version_text[2])
         self._version_commit_label.set_position(version_pos.x, version_pos.y + self._date_label.font_size + 7)
         self._version_commit_label.render()
+
+    if not ui_state.started and not ui_state.ignition:
+      now = time.monotonic()
+      if now >= self._drivebuddy_next_check:
+        self._drivebuddy_next_check = now + 0.5
+        self._drivebuddy_receipt = (read_receipt_label() if (CONFIG_DIR / "enable").is_file()
+                                    and (CONFIG_DIR / "token").is_file() else "")
+      if self._drivebuddy_receipt:
+        receipt_rect = rl.Rectangle(self.rect.x + HOME_PADDING, self.rect.y + self.rect.height - 104,
+                                    self.rect.width - 2 * HOME_PADDING, 42)
+        gui_label(receipt_rect, self._drivebuddy_receipt, font_size=32)
+    else:
+      self._drivebuddy_receipt = ""
+      self._drivebuddy_next_check = 0.0
 
     # ***** Center-aligned bottom section icons *****
     usb_connected = ui_state.usb_connected

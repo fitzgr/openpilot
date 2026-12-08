@@ -27,6 +27,79 @@ vendored opendbc and msgq. The bridge is off by default.
   openpilot messages, writes CAN frames, or changes vehicle controls.
   Android companion code is in [RouteCollector PR #5](https://github.com/fitzgr/RouteCollector/pull/5).
 
+## RouteCollector protocol
+
+The preview and sign suggestion routes match the client on RouteCollector's
+`feature/engine-route-collection` branch. Both use `X-DriveBuddy-Token`.
+
+- **POST `/v1/cruise-preview`** accepts
+  `{"schema":"drivebuddy.cruise_preview.v1","mode":"shadow_only","appliedToVehicle":false,"requestId":"<uuid>","deltaKph":1,"timestampMs":<epoch-ms>}`.
+  Send integer `1` or `-1` and a timestamp within 10 seconds of the bridge clock.
+  HTTP 200 confirms that the local receipt was saved. The response schema is
+  `drivebuddy.cruise_preview_ack.v1` with `accepted: true`, the same
+  `requestId` and `deltaKph`, `receivedAtMs`, `mode: shadow_only`, and
+  `appliedToVehicle: false`. On the awake comma four home screen with
+  ignition off, the latest receipt appears as “Drive Buddy test received
+  +1 km/h” or “Drive Buddy test received −1 km/h” for up to 30 seconds.
+  Receipt persistence and screen rendering are separate. The HTTP response
+  does not report whether somebody saw the screen.
+- **GET `/v1/sign-suggestions`** returns schema
+  `drivebuddy.sign_suggestions.v1`, `mode: shadow_only`,
+  `appliedToVehicle: false`, `available: false`, `source: unavailable`,
+  `reason: detector_unavailable`, and `suggestions: []`.
+  RouteCollector treats this response as an empty review queue.
+
+### Toyota READY and shutdown
+
+`pandad.cc` fills `pandaStates.ignitionLine` and `ignitionCan` from
+Panda health flags. The manager uses their OR for its ignition condition.
+Panda health can fail to publish and the spoofing path can force ignition
+line high. Neither field is a Toyota hybrid READY bit. The Toyota parser
+does not populate `CarState.engineRpm` or expose a READY field. An RPM
+reading would also miss Toyota hybrids in READY with the engine stopped.
+`card` runs only onroad, so its stream can stop at shutdown.
+
+The bridge omits `signals.engineRunning`. RouteCollector treats omission as
+unknown. Its stop debounce needs increasing capture timestamps spanning
+at least five seconds, with no gap over 2.5 seconds. A stale frame, a
+disconnected Panda, or a stopped publisher cannot provide those samples.
+Before enabling the field, capture real timestamped Panda and carState
+traces labeled against the vehicle's READY indicator. Cover accessory
+mode, READY with the engine stopped, shutdown through more than five
+seconds, and connection loss. The local device hostname did not resolve,
+so this audit covers checked-in producers and schemas.
+
+### Camera sign detection
+
+The bundled `driving_tinygrad.pkl` output slices contain plan, pose,
+desire, lead, lane, edge, metadata and hidden state outputs. There is no
+traffic sign or speed-limit output. The `modelV2` and `drivingModelData`
+publishers expose no such field either. Toyota DBC RSA definitions are
+separate from model output and do not establish availability on this car.
+
+An optional detector should first run off-device on recorded frames from
+parked tests. Keep modeld, camera subscriptions on the device, and driving
+processes independent of the detector. Before permitting a measured,
+offroad-only live integration, validate a real model with labeled
+posted-limit and advance signs, other signs, and empty scenes. Require
+offroad status and explicit detector opt-in, bound CPU, memory, and frame
+rate, drop excess frames, and disable the worker on stale status,
+ignition, resource pressure, or worker failure. Verify modeld latency,
+drops, and thermals on the target hardware before any live use.
+
+A future available response uses `source: openpilot.camera` and bounded
+`suggestions`. Each entry supplies `id`, `kind` (`zone_begins` or
+`advance`), `speedKph`, detector `confidence` (0–1),
+`capturedAtMs` from the image capture, and `latitude`, `longitude`,
+`bearing` when verified. Include `positionProvenance` identifying
+the fix source, fix timestamp, horizontal accuracy and whether the
+coordinates represent the observation or a localized sign. An advance
+sign's value describes the upcoming limit. Suppress suggestions when
+position provenance is missing. Optional, explicitly enabled crops should
+use a bounded authenticated image resource keyed by suggestion ID, with
+short retention and no automatic route-marker insertion. This release
+ships the unavailable response without a detector or crop producer.
+
 ## Stage 1 validation
 
 The branch workflow runs the shadow HTTP protocol tests and a Linux host

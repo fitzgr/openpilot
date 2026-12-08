@@ -12,6 +12,7 @@ from urllib.request import Request, urlopen
 
 from openpilot.drivebuddy_shadow.receiver import make_handler, validate
 from openpilot.drivebuddy_shadow.comma_carstate_reader import CommaCarStateReader
+from openpilot.drivebuddy_shadow.display_test import ACK_SCHEMA, SCHEMA, read_receipt_label, write_receipt
 
 
 class ValidationTests(unittest.TestCase):
@@ -81,8 +82,11 @@ class HTTPReceiverTests(unittest.TestCase):
         self.log_path = str(Path(self.temp.name) / "shadow.jsonl")
         self.token = "test-token-at-least-16-chars"
         self.telemetry = Mock(return_value=None)
+        self.receipt_path = Path(self.temp.name) / "receipt.json"
+        self.receipt_writer = Mock(side_effect=lambda ack: write_receipt(ack, self.receipt_path))
         self.http = ThreadingHTTPServer(("127.0.0.1", 0),
-                                       make_handler(self.token, self.log_path, telemetry_provider=self.telemetry))
+                                       make_handler(self.token, self.log_path, telemetry_provider=self.telemetry,
+                                                    receipt_writer=self.receipt_writer))
         self.thread = threading.Thread(target=self.http.serve_forever, daemon=True)
         self.thread.start()
         self.endpoint = f"http://127.0.0.1:{self.http.server_address[1]}"
@@ -135,6 +139,50 @@ class HTTPReceiverTests(unittest.TestCase):
                 urlopen(Request(self.endpoint + "/v1/telemetry", headers=headers), timeout=3)
             self.assertEqual(error.exception.code, 401)
         self.telemetry.assert_not_called()
+
+    def test_display_only_cruise_receipt(self):
+        path = self.endpoint + "/v1/cruise-preview"
+        payload = {"schema": SCHEMA, "mode": "shadow_only", "timestampMs": int(time.time() * 1000),
+                   "appliedToVehicle": False, "requestId": "test-123"}
+
+        def post(overrides, token=self.token):
+            return urlopen(Request(path, data=json.dumps(payload | overrides).encode(),
+                                   headers={"X-DriveBuddy-Token": token}), timeout=3)
+
+        with self.assertRaises(HTTPError) as error:
+            post({"deltaKph": 1}, token="wrong")
+        self.assertEqual(error.exception.code, 401)
+        for update in ({"deltaKph": True}, {"deltaKph": 2}, {"deltaKph": "1"},
+                       {"deltaKph": 1, "mode": "control"}, {"deltaKph": 1, "timestampMs": 0},
+                       {"deltaKph": 1, "targetSpeedKph": 80}):
+            with self.subTest(update=update), self.assertRaises(HTTPError) as error:
+                post(update)
+            self.assertEqual(error.exception.code, 400)
+        self.receipt_writer.assert_not_called()
+
+        for delta in (1, -1):
+            with post({"deltaKph": delta}) as response:
+                ack = json.load(response)
+            self.assertEqual(ack["deltaKph"], delta)
+            self.assertEqual(ack["schema"], ACK_SCHEMA)
+            self.assertEqual(ack["requestId"], payload["requestId"])
+            self.assertIs(ack["accepted"], True)
+            self.assertIs(ack["appliedToVehicle"], False)
+            self.assertEqual(read_receipt_label(self.receipt_path), f"Drive Buddy test received  {delta:+d} km/h")
+        with patch("time.monotonic_ns", return_value=time.monotonic_ns() + 31_000_000_000):
+            self.assertEqual(read_receipt_label(self.receipt_path), "")
+        self.assertFalse(Path(self.log_path).exists())
+
+    def test_speed_sign_status_requires_auth_and_reports_unavailable(self):
+        path = self.endpoint + "/v1/sign-suggestions"
+        with self.assertRaises(HTTPError) as error:
+            urlopen(path, timeout=3)
+        self.assertEqual(error.exception.code, 401)
+        with urlopen(Request(path, headers={"X-DriveBuddy-Token": self.token}), timeout=3) as response:
+            self.assertEqual(json.load(response), {
+                "schema": "drivebuddy.sign_suggestions.v1", "mode": "shadow_only",
+                "appliedToVehicle": False, "available": False, "reason": "detector_unavailable", "source": "unavailable", "suggestions": [],
+            })
 
     def test_telemetry_response_and_provider_failure(self):
         request = Request(self.endpoint + "/v1/telemetry", headers={"X-DriveBuddy-Token": self.token})
