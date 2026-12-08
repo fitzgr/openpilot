@@ -16,7 +16,10 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from openpilot.drivebuddy_shadow.display_test import validate_display_test
+if __package__:
+    from .display_test import validate_display_test
+else:
+    from display_test import validate_display_test
 
 MAX_BODY_BYTES = 4096
 FIXED_OFFSET_KPH = 8
