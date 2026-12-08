@@ -11,7 +11,19 @@ vendored opendbc and msgq. The bridge is off by default.
 - `GET /v1/blindspots` exposes the release's left and right `carState` fields
   for a Toyota with the opendbc `HAS_BSM` flag. Missing capability, invalid
   messages, or stale messages produce unavailable readings.
-- Both endpoints require `X-DriveBuddy-Token`. The bridge never publishes
+- `GET /v1/telemetry` serves RouteCollector build 1945005. The app polls every
+  500 ms while live. The `drivebuddy.vehicle_telemetry.v1` response has
+  `mode: shadow_only`, `appliedToVehicle: false`, `available`, a Unix-epoch
+  `capturedAtMs`, and a flat `signals` object. The fixed allowlist contains
+  `vEgo` (m/s), `aEgo` (m/s²), `steeringAngleDeg` (degrees), `standstill`,
+  `brakePressed`, `gasPressed`, `leftBlinker`, and `rightBlinker`.
+  `leftBlindspot` and `rightBlindspot` are present only with confirmed Toyota
+  BSM capability. Non-finite numeric readings are omitted.
+- A missing, invalid, or over-two-second-old carState sample yields HTTP 200
+  with `available: false`, a null timestamp, and empty signals. The timestamp
+  is derived from the message's monotonic capture time and stays fixed across
+  repeated reads. Android checks it against the phone clock within 2.5 seconds.
+- The receiver endpoints require `X-DriveBuddy-Token`. The bridge never publishes
   openpilot messages, writes CAN frames, or changes vehicle controls.
   Android companion code is in [RouteCollector PR #5](https://github.com/fitzgr/RouteCollector/pull/5).
 
@@ -38,7 +50,7 @@ startup and rollback are pending an approved hardware session.
    to setup. Connect to Wi-Fi and choose **Custom Software**. Enter:
 
    ```text
-   https://installer.comma.ai/fitzgr/test/drivebuddy-release-mici
+   https://installer.comma.ai/fitzgr/feature/drivebuddy-live-vehicle-stream
    ```
 
 3. Let setup finish, then verify the booted branch and compare
@@ -50,27 +62,32 @@ startup and rollback are pending an approved hardware session.
    that setting off throughout the telemetry check. Validate a bench session
    first and keep this candidate out of driving service.
 
-The URL was checked off-device using the setup request's AGNOS user agent and
-`mici` device-type header. The response was an ARM64 ELF installer with the
-fork URL and exact branch embedded. Download validation does not execute the
-installer or establish first-boot compatibility.
+Publish the tested commit to the feature branch before using the installer.
+Verify the installer resolves to the intended fork and branch before setup.
 
 ## Enable the bridge for an approved test
 
-Set `DRIVEBUDDY_SHADOW_ENABLED=1` and `DRIVEBUDDY_SHADOW_TOKEN` (a randomly
-generated ASCII token, at least 16 characters) in the test manager's
-environment before starting it. Configure Drive Buddy with the same token.
+Store a random ASCII token of at least 16 characters in
+`/data/drivebuddy-test/token` with permissions restricted to the account
+running the manager, then create `/data/drivebuddy-test/enable`. The process
+manager uses these two files to opt in. In RouteCollector, set the receiver URL
+to `http://<comma-private-ip>:8765/v1/advisory` and enter the same token.
 Port 8765 serves plain HTTP on all IPv4 interfaces, so use an isolated,
 trusted Wi-Fi network without port forwarding. Confirm authenticated
 `/v1/status` reports `appliedToVehicle: false` and an unauthenticated request
 returns HTTP 401. With no on-road Toyota telemetry, `/v1/blindspots` should
 return `available: false` and null left/right readings. Treat unavailable
 readings as missing data.
+On the disconnected bench, authenticated `/v1/telemetry` should also return
+`available: false` when no valid samples are present. During a separately
+approved vehicle-connected check, open **Live Vehicle Telemetry** and confirm
+fresh timestamps and expected readings. An omitted blind-spot field means the
+capability was unconfirmed.
 
 ## Roll back
 
-1. Stop the test and switch Drive Buddy away from the candidate. Remove any
-   bridge environment configuration and restart the manager to disable it.
+1. Stop the test and switch Drive Buddy away from the candidate. Remove
+   `/data/drivebuddy-test/enable` and restart the manager to disable the bridge.
 2. On the comma four, use **uninstall openpilot** in Software settings, then
    enter `https://openpilot.comma.ai` in setup to install comma's current
    official release. Verify the official branch boots and the bridge port is

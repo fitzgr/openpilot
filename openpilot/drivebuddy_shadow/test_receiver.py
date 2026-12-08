@@ -1,15 +1,17 @@
 import json
-import sys
 import tempfile
 import threading
 import time
 import unittest
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 from openpilot.drivebuddy_shadow.receiver import make_handler, validate
+from openpilot.drivebuddy_shadow.comma_carstate_reader import CommaCarStateReader
 
 
 class ValidationTests(unittest.TestCase):
@@ -78,7 +80,9 @@ class HTTPReceiverTests(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.log_path = str(Path(self.temp.name) / "shadow.jsonl")
         self.token = "test-token-at-least-16-chars"
-        self.http = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(self.token, self.log_path))
+        self.telemetry = Mock(return_value=None)
+        self.http = ThreadingHTTPServer(("127.0.0.1", 0),
+                                       make_handler(self.token, self.log_path, telemetry_provider=self.telemetry))
         self.thread = threading.Thread(target=self.http.serve_forever, daemon=True)
         self.thread.start()
         self.endpoint = f"http://127.0.0.1:{self.http.server_address[1]}"
@@ -124,6 +128,116 @@ class HTTPReceiverTests(unittest.TestCase):
             urlopen(request, timeout=3)
         self.assertEqual(error.exception.code, 401)
         self.assertFalse(Path(self.log_path).exists())
+
+    def test_telemetry_auth_checks_before_reading(self):
+        for headers in ({}, {"X-DriveBuddy-Token": "wrong"}, {"X-DriveBuddy-Token": "wrong-é"}):
+            with self.subTest(headers=headers), self.assertRaises(HTTPError) as error:
+                urlopen(Request(self.endpoint + "/v1/telemetry", headers=headers), timeout=3)
+            self.assertEqual(error.exception.code, 401)
+        self.telemetry.assert_not_called()
+
+    def test_telemetry_response_and_provider_failure(self):
+        request = Request(self.endpoint + "/v1/telemetry", headers={"X-DriveBuddy-Token": self.token})
+        reader = make_reader()
+        reader._read_state()
+        self.telemetry.side_effect = (reader.telemetry_snapshot(), RuntimeError("private error"))
+        with urlopen(request, timeout=3) as response:
+            self.assertEqual(response.headers["Cache-Control"], "no-store")
+            self.assertEqual(response.headers.get_content_type(), "application/json")
+            body = response.read()
+        self.assertLess(len(body), 16 * 1024)
+        payload = json.loads(body)
+        self.assertEqual(payload["schema"], "drivebuddy.vehicle_telemetry.v1")
+        self.assertEqual(payload["source"], "openpilot.carState")
+        self.assertEqual(payload["mode"], "shadow_only")
+        self.assertIs(payload["appliedToVehicle"], False)
+        self.assertIs(payload["available"], True)
+        self.assertAlmostEqual(payload["capturedAtMs"], time.time() * 1000, delta=1000)
+        self.assertEqual(payload["signals"]["vEgo"], 12.5)
+        with urlopen(request, timeout=3) as response:
+            unavailable = json.load(response)
+        self.assertIs(unavailable["available"], False)
+        self.assertIsNone(unavailable["capturedAtMs"])
+        self.assertEqual(unavailable["signals"], {})
+
+
+def make_reader():
+    reader = CommaCarStateReader.__new__(CommaCarStateReader)
+    reader._lock = threading.Lock()
+    reader._latest = None
+    reader._supported = False
+    reader._params_blob = None
+    state = SimpleNamespace(vEgo=12.5, aEgo=float("nan"), steeringAngleDeg=1.5, standstill=False,
+                            brakePressed=False, gasPressed=True, leftBlinker=True, rightBlinker=False,
+                            leftBlindspot=True, rightBlindspot=False, privateField="ignored")
+    # Use a mapping for the message and attributes for SubMaster metadata.
+    class Subscriber(dict):
+        update = Mock()
+
+    reader._subscriber = Subscriber(carState=state)
+    reader._subscriber.alive = {"carState": True}
+    reader._subscriber.valid = {"carState": True}
+    reader._subscriber.updated = {"carState": True}
+    reader._subscriber.logMonoTime = {"carState": time.monotonic_ns()}
+    return reader
+
+
+class CarStateReaderTests(unittest.TestCase):
+    def test_allowlist_and_blindspot_capability(self):
+        reader = make_reader()
+        reader._read_state()
+        self.assertEqual(reader.telemetry_snapshot()["signals"], {
+            "vEgo": 12.5, "steeringAngleDeg": 1.5, "standstill": False, "brakePressed": False,
+            "gasPressed": True, "leftBlinker": True, "rightBlinker": False,
+        })
+        self.assertFalse(reader.snapshot()["available"])
+        reader._supported = True
+        reader._read_state()
+        telemetry = reader.telemetry_snapshot()
+        self.assertIs(telemetry["signals"]["leftBlindspot"], True)
+        self.assertIs(telemetry["signals"]["rightBlindspot"], False)
+        self.assertIs(reader.snapshot()["vehicleCapabilityConfirmed"], True)
+        self.assertEqual(telemetry["capturedAtMs"], reader.telemetry_snapshot()["capturedAtMs"])
+
+    def test_no_sample_invalid_dead_expired_or_future(self):
+        reader = make_reader()
+        self.assertFalse(reader.telemetry_snapshot()["available"])
+        for field in ("valid", "alive"):
+            status = getattr(reader._subscriber, field)
+            reader._read_state()
+            self.assertTrue(reader.telemetry_snapshot()["available"])
+            status["carState"] = False
+            reader._read_state()
+            self.assertFalse(reader.telemetry_snapshot()["available"])
+            status["carState"] = True
+        reader._read_state()
+        with patch("time.monotonic", return_value=time.monotonic() + 3):
+            self.assertFalse(reader.telemetry_snapshot()["available"])
+            reader._read_state()
+        self.assertIsNone(reader.telemetry_snapshot()["capturedAtMs"])
+        reader._subscriber.logMonoTime["carState"] = time.monotonic_ns() + 3_000_000_000
+        reader._read_state()
+        self.assertEqual(reader.telemetry_snapshot()["signals"], {})
+
+    def test_subscription_failure_clears_cache_and_recovers(self):
+        reader = make_reader()
+        reader._read_state()
+        read_state = reader._read_state
+
+        def fail():
+            raise RuntimeError("subscription failed")
+
+        def resume():
+            self.assertFalse(reader.telemetry_snapshot()["available"])
+            read_state()
+            self.assertTrue(reader.telemetry_snapshot()["available"])
+            raise KeyboardInterrupt
+
+        steps = iter((fail, resume))
+        with patch.object(reader, "_detect_capability"), \
+             patch.object(reader, "_read_state", side_effect=lambda: next(steps)()), \
+             patch("time.sleep"), self.assertRaises(KeyboardInterrupt):
+            reader.run()
 
 
 if __name__ == "__main__":

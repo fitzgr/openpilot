@@ -1,7 +1,11 @@
-"""Subscribe to openpilot carState and expose only fresh Toyota blind-spot data."""
+"""Read bounded snapshots from the openpilot carState subscription."""
 
+import math
 import threading
 import time
+
+NUMERIC_SIGNALS = ("vEgo", "aEgo", "steeringAngleDeg")
+BOOLEAN_SIGNALS = ("standstill", "brakePressed", "gasPressed", "leftBlinker", "rightBlinker")
 
 
 class CommaCarStateReader:
@@ -47,16 +51,26 @@ class CommaCarStateReader:
         sm = self._subscriber
         sm.update(500)
         with self._lock:
-            if not self._supported or not sm.alive["carState"] or not sm.valid["carState"]:
+            if not sm.alive["carState"] or not sm.valid["carState"]:
                 self._latest = None
             elif sm.updated["carState"]:
                 state = sm["carState"]
-                self._latest = (
-                    bool(state.leftBlindspot),
-                    bool(state.rightBlindspot),
-                    int(time.time() * 1000),
-                    sm.logMonoTime["carState"] / 1e9,
-                )
+                captured_mono = sm.logMonoTime["carState"] / 1e9
+                age = time.monotonic() - captured_mono
+                if not 0 <= age <= self.STALE_AFTER_SECONDS:
+                    self._latest = None
+                    return
+                captured_ms = int((time.time() - age) * 1000)
+                signals = {}
+                for name in NUMERIC_SIGNALS:
+                    value = float(getattr(state, name))
+                    if math.isfinite(value):
+                        signals[name] = value
+                for name in BOOLEAN_SIGNALS:
+                    signals[name] = bool(getattr(state, name))
+                if self._supported:
+                    signals.update(leftBlindspot=bool(state.leftBlindspot), rightBlindspot=bool(state.rightBlindspot))
+                self._latest = (signals, captured_ms, captured_mono)
 
     def run(self):
         next_capability_check = 0.0
@@ -79,18 +93,37 @@ class CommaCarStateReader:
                     self._latest = None
                 time.sleep(0.25)
 
+    def _fresh_sample(self):
+        latest = self._latest
+        if latest is not None and 0 <= time.monotonic() - latest[2] <= self.STALE_AFTER_SECONDS:
+            return latest[0], latest[1]
+        return {}, None
+
+    def telemetry_snapshot(self):
+        with self._lock:
+            signals, captured_ms = self._fresh_sample()
+            return {
+                "schema": "drivebuddy.vehicle_telemetry.v1",
+                "mode": "shadow_only",
+                "source": "openpilot.carState",
+                "appliedToVehicle": False,
+                "available": captured_ms is not None,
+                "capturedAtMs": captured_ms,
+                "signals": signals.copy(),
+            }
+
     def snapshot(self):
         with self._lock:
-            latest = self._latest
-            available = latest is not None and 0 <= time.monotonic() - latest[3] <= self.STALE_AFTER_SECONDS
+            signals, captured_ms = self._fresh_sample()
+            available = "leftBlindspot" in signals
             return {
                 "schema": "drivebuddy.blindspot_status.v1",
                 "mode": "shadow_only",
                 "source": "openpilot.carState",
                 "appliedToVehicle": False,
                 "available": available,
-                "leftBlindspot": latest[0] if available else None,
-                "rightBlindspot": latest[1] if available else None,
-                "capturedAtMs": latest[2] if available else None,
+                "leftBlindspot": signals.get("leftBlindspot"),
+                "rightBlindspot": signals.get("rightBlindspot"),
+                "capturedAtMs": captured_ms if available else None,
                 "vehicleCapabilityConfirmed": self._supported,
             }

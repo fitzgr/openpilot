@@ -56,20 +56,34 @@ def validate(payload, now_ms=None):
     }
 
 
-def make_handler(token, log_path, blindspot_provider=None):
+def make_handler(token, log_path, blindspot_provider=None, telemetry_provider=None):
     lock = threading.Lock()
     last_message = {"record": None}
 
     class Handler(BaseHTTPRequestHandler):
         def authorized(self):
             supplied = self.headers.get("X-DriveBuddy-Token", "")
-            return bool(token) and hmac.compare_digest(supplied, token)
+            return bool(token) and hmac.compare_digest(supplied.encode("utf-8"), token.encode("utf-8"))
 
         def do_GET(self):
-            if self.path not in ("/v1/status", "/v1/blindspots", "/v1/console"):
+            if self.path not in ("/v1/status", "/v1/blindspots", "/v1/console", "/v1/telemetry"):
                 return self.respond(404, {"error": "unknown path", "appliedToVehicle": False})
             if not self.authorized():
                 return self.respond(401, {"error": "unauthorized", "appliedToVehicle": False})
+            if self.path == "/v1/telemetry":
+                try:
+                    snapshot = telemetry_provider() if telemetry_provider is not None else None
+                except Exception:
+                    snapshot = None
+                return self.respond(200, snapshot or {
+                    "schema": "drivebuddy.vehicle_telemetry.v1",
+                    "mode": "shadow_only",
+                    "source": "unavailable",
+                    "appliedToVehicle": False,
+                    "available": False,
+                    "capturedAtMs": None,
+                    "signals": {},
+                })
             if self.path == "/v1/console":
                 # Bounded receiver diagnostic tail only; never expose arbitrary OS logs.
                 try:
@@ -188,6 +202,32 @@ def make_handler(token, log_path, blindspot_provider=None):
     return Handler
 
 
+def serve(host, port, token, log_path, read_carstate=False):
+    reader = None
+    if read_carstate:
+        from openpilot.drivebuddy_shadow.comma_carstate_reader import CommaCarStateReader
+
+        try:
+            reader = CommaCarStateReader()
+        except Exception as exc:
+            print(f"Drive Buddy carState unavailable ({type(exc).__name__})", flush=True)
+    handler = make_handler(token, log_path, reader.snapshot if reader else None,
+                           reader.telemetry_snapshot if reader else None)
+    with ThreadingHTTPServer((host, port), handler) as server:
+        if reader is None:
+            server.serve_forever()
+            return
+
+        # msgq polls on the thread that created the subscription.
+        http_thread = threading.Thread(target=server.serve_forever, name="drivebuddy-http", daemon=True)
+        http_thread.start()
+        try:
+            reader.run()
+        finally:
+            server.shutdown()
+            http_thread.join()
+
+
 def main():
     parser = argparse.ArgumentParser(description="No-control Drive Buddy shadow receiver")
     parser.add_argument("--host", default="127.0.0.1",
@@ -200,24 +240,12 @@ def main():
     token = os.environ.get("DRIVEBUDDY_SHADOW_TOKEN", "")
     if len(token) < 16:
         parser.error("DRIVEBUDDY_SHADOW_TOKEN must be >=16 characters")
-    reader = None
-    if args.comma_carstate:
-        from openpilot.drivebuddy_shadow.comma_carstate_reader import CommaCarStateReader
-        reader = CommaCarStateReader()
-        reader.start()
-    server = ThreadingHTTPServer(
-        (args.host, args.port), make_handler(token, args.log, reader.snapshot if reader else None)
-    )
     print(f"SHADOW ONLY: http://{args.host}:{args.port}/v1/advisory", flush=True)
     print("No cruise, CAN, acceleration, braking or steering functions", flush=True)
     try:
-        server.serve_forever()
+        serve(args.host, args.port, token, args.log, args.comma_carstate)
     except KeyboardInterrupt:
         pass
-    finally:
-        server.server_close()
-        if reader:
-            reader.stop()
 
 
 if __name__ == "__main__":

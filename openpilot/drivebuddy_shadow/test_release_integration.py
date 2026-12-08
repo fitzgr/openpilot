@@ -20,6 +20,7 @@ from uuid import uuid4
 import openpilot.cereal.messaging as messaging
 from opendbc.car.structs import CarParams
 from opendbc.car.toyota.values import ToyotaFlags
+from openpilot.drivebuddy_shadow import bridge
 
 
 TOKEN = "release-smoke-test-token"
@@ -46,13 +47,17 @@ class ReleaseBridgeTest(unittest.TestCase):
       shm_path.mkdir()
       self.addCleanup(shm_path.rmdir)
       self.addCleanup((shm_path / "carState").unlink, missing_ok=True)
-      with patch.dict(os.environ, OPENPILOT_PREFIX=prefix, DRIVEBUDDY_SHADOW_ENABLED="0",
-                      DRIVEBUDDY_SHADOW_TOKEN=TOKEN), patch.dict("sys.modules", {"openpilot.common.params": params_module}):
+      config_dir = Path(directory)
+      with patch.dict(os.environ, OPENPILOT_PREFIX=prefix), \
+           patch.dict("sys.modules", {"openpilot.common.params": params_module}), \
+           patch.object(bridge, "CONFIG_DIR", config_dir):
         config = importlib.import_module("openpilot.system.manager.process_config")
-        self.assertFalse(config.managed_processes["drivebuddy_shadow"].enabled)
-        os.environ["DRIVEBUDDY_SHADOW_ENABLED"] = "1"
-        process = importlib.reload(config).managed_processes["drivebuddy_shadow"]
-        self.assertTrue(process.enabled)
+        process = config.managed_processes["drivebuddy_shadow"]
+        with patch.object(config.os.path, "isfile", side_effect=lambda path: (config_dir / Path(path).name).is_file()):
+          self.assertFalse(process.should_run(False, None, None))
+          (config_dir / "token").write_text(TOKEN, encoding="utf-8")
+          (config_dir / "enable").touch()
+          self.assertTrue(process.should_run(False, None, None))
         publisher = messaging.PubMaster(["carState"])
 
         def set_params(brand, flags, not_car=False):
@@ -61,12 +66,12 @@ class ReleaseBridgeTest(unittest.TestCase):
           staging.write_bytes(CarParams.new_message(brand=brand, flags=int(flags), notCar=not_car).to_bytes())
           staging.replace(params_file)
 
-        def read_status(token=TOKEN):
-          request = Request("http://127.0.0.1:8765/v1/blindspots", headers={"X-DriveBuddy-Token": token})
+        def read_status(token=TOKEN, endpoint="blindspots"):
+          request = Request(f"http://127.0.0.1:8765/v1/{endpoint}", headers={"X-DriveBuddy-Token": token})
           with urlopen(request, timeout=1) as response:
             return json.load(response)
 
-        def wait_for(expected, *, send=None):
+        def wait_for(expected, *, send=None, telemetry_available=None):
           deadline = time.monotonic() + 4
           latest = None
           while time.monotonic() < deadline:
@@ -81,12 +86,17 @@ class ReleaseBridgeTest(unittest.TestCase):
             self.assertIs(latest["appliedToVehicle"], False)
             actual = latest["available"], latest["leftBlindspot"], latest["rightBlindspot"]
             if actual == expected:
-              return
+              if telemetry_available is None:
+                return
+              telemetry = read_status(endpoint="telemetry")
+              if telemetry["available"] is telemetry_available:
+                return telemetry
             time.sleep(0.03)
           self.fail(f"Expected {expected}, received {latest}")
 
         def car_state(left, right, *, valid=True, old=False):
           message = messaging.new_message("carState", valid=valid)
+          message.carState.vEgo = 12.5
           message.carState.leftBlindspot = left
           message.carState.rightBlindspot = right
           if old:
@@ -97,8 +107,12 @@ class ReleaseBridgeTest(unittest.TestCase):
         process.start()
         try:
           wait_for(unavailable)
+          self.assertFalse(read_status(endpoint="telemetry")["available"])
           with self.assertRaises(HTTPError) as unauthorized:
             read_status(token="wrong")
+          self.assertEqual(401, unauthorized.exception.code)
+          with self.assertRaises(HTTPError) as unauthorized:
+            read_status(token="wrong", endpoint="telemetry")
           self.assertEqual(401, unauthorized.exception.code)
           for brand, flags, not_car in (
             ("honda", ToyotaFlags.HAS_BSM, False),
@@ -108,15 +122,21 @@ class ReleaseBridgeTest(unittest.TestCase):
             set_params("toyota", ToyotaFlags.HAS_BSM)
             wait_for((True, True, False), send=lambda: car_state(True, False))
             set_params(brand, flags, not_car)
-            wait_for(unavailable, send=lambda: car_state(True, True))
+            telemetry = wait_for(unavailable, send=lambda: car_state(True, True), telemetry_available=True)
+            self.assertEqual(telemetry["signals"]["vEgo"], 12.5)
+            self.assertNotIn("leftBlindspot", telemetry["signals"])
+            self.assertNotIn("rightBlindspot", telemetry["signals"])
 
           set_params("toyota", ToyotaFlags.HAS_BSM)
           wait_for((True, True, False), send=lambda: car_state(True, False))
+          telemetry = read_status(endpoint="telemetry")
+          self.assertTrue(telemetry["signals"]["leftBlindspot"])
+          self.assertFalse(telemetry["signals"]["rightBlindspot"])
           wait_for((True, False, True), send=lambda: car_state(False, True))
           wait_for((True, False, False), send=lambda: car_state(False, False))
-          wait_for(unavailable, send=lambda: car_state(True, True, valid=False))
+          wait_for(unavailable, send=lambda: car_state(True, True, valid=False), telemetry_available=False)
           wait_for((True, True, True), send=lambda: car_state(True, True))
-          wait_for(unavailable, send=lambda: car_state(False, False, old=True))
+          wait_for(unavailable, send=lambda: car_state(False, False, old=True), telemetry_available=False)
           wait_for((True, True, True), send=lambda: car_state(True, True))
           wait_for(unavailable)
           wait_for((True, True, True), send=lambda: car_state(True, True))
