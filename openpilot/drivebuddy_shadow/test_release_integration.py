@@ -64,6 +64,7 @@ bridge.main()
       shm_path.mkdir()
       self.addCleanup(shm_path.rmdir)
       self.addCleanup((shm_path / "carState").unlink, missing_ok=True)
+      self.addCleanup((shm_path / "can").unlink, missing_ok=True)
       config_dir = Path(directory)
       pythonpath = os.pathsep.join(filter(None, (str(Path.cwd()), os.environ.get("PYTHONPATH"))))
       with patch.dict(os.environ, OPENPILOT_PREFIX=prefix, PYTHONPATH=pythonpath), \
