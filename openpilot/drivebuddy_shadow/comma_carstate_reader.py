@@ -8,6 +8,20 @@ NUMERIC_SIGNALS = ("vEgo", "aEgo", "steeringAngleDeg")
 BOOLEAN_SIGNALS = ("standstill", "brakePressed", "gasPressed", "leftBlinker", "rightBlinker")
 
 
+def decode_toyota_bsm(address, bus, data):
+    """Decode only Toyota BSM 0x3F6 on the powertrain bus (DBC bit layout)."""
+    if address != 0x3F6 or bus != 0 or len(data) != 8:
+        return None
+    return {
+        "leftAdjacent": bool(data[0] & 0x01),
+        "rightAdjacent": bool(data[0] & 0x02),
+        "leftApproaching": bool(data[1] & 0x01),
+        "rightApproaching": bool(data[1] & 0x04),
+        "bsmAdjacentEnabled": bool(data[0] & 0x80),
+        "bsmApproachingEnabled": bool(data[1] & 0x80),
+    }
+
+
 class CommaCarStateReader:
     STALE_AFTER_SECONDS = 2.0
     CAPABILITY_CHECK_SECONDS = 1.0
@@ -23,6 +37,9 @@ class CommaCarStateReader:
         self._car_params = CarParams
         self._bsm_flag = ToyotaFlags.HAS_BSM
         self._subscriber = messaging.SubMaster(["carState"], poll="carState")
+        self._can_socket = messaging.sub_sock("can")
+        self._receive_can = messaging.recv_one_or_none
+        self._raw_bsm = None
         self._lock = threading.Lock()
         self._latest = None
         self._supported = False
@@ -45,13 +62,36 @@ class CommaCarStateReader:
         with self._lock:
             self._params_blob = blob
             self._supported = supported
+            self._raw_bsm = None
             self._latest = None
+
+    def _read_bsm(self):
+        # Read only, bounded drain; do not publish, change carState or write CAN.
+        for _ in range(64):
+            event = self._receive_can(self._can_socket)
+            if event is None:
+                break
+            if not event.valid:
+                continue
+            captured_mono = event.logMonoTime / 1e9
+            if not 0 <= time.monotonic() - captured_mono <= self.STALE_AFTER_SECONDS:
+                continue
+            for frame in event.can:
+                decoded = decode_toyota_bsm(frame.address, frame.src, frame.dat)
+                if decoded is not None:
+                    self._raw_bsm = (decoded, captured_mono)
 
     def _read_state(self):
         sm = self._subscriber
         sm.update(500)
         with self._lock:
+            if self._can_socket is not None:
+                try:
+                    self._read_bsm()
+                except Exception:
+                    self._raw_bsm = None
             if not sm.alive["carState"] or not sm.valid["carState"]:
+                self._raw_bsm = None
                 self._latest = None
             elif sm.updated["carState"]:
                 state = sm["carState"]
@@ -96,7 +136,11 @@ class CommaCarStateReader:
     def _fresh_sample(self):
         latest = self._latest
         if latest is not None and 0 <= time.monotonic() - latest[2] <= self.STALE_AFTER_SECONDS:
-            return latest[0], latest[1]
+            signals = latest[0].copy()
+            raw = self._raw_bsm
+            if self._supported and raw is not None and 0 <= time.monotonic() - raw[1] <= self.STALE_AFTER_SECONDS:
+                signals.update(raw[0])
+            return signals, latest[1]
         return {}, None
 
     def telemetry_snapshot(self):

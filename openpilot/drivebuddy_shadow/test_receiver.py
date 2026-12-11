@@ -216,6 +216,8 @@ def make_reader():
     reader._latest = None
     reader._supported = False
     reader._params_blob = None
+    reader._can_socket = None
+    reader._raw_bsm = None
     state = SimpleNamespace(vEgo=12.5, aEgo=float("nan"), steeringAngleDeg=1.5, standstill=False,
                             brakePressed=False, gasPressed=True, leftBlinker=True, rightBlinker=False,
                             leftBlindspot=True, rightBlindspot=False, privateField="ignored")
@@ -232,6 +234,32 @@ def make_reader():
 
 
 class CarStateReaderTests(unittest.TestCase):
+    def test_raw_toyota_bsm_distinguishes_each_bit_and_rejects_other_frames(self):
+        from openpilot.drivebuddy_shadow.comma_carstate_reader import decode_toyota_bsm
+        for index, mask, expected in ((0, 1, "leftAdjacent"), (0, 2, "rightAdjacent"),
+                                      (1, 1, "leftApproaching"), (1, 4, "rightApproaching"),
+                                      (0, 128, "bsmAdjacentEnabled"), (1, 128, "bsmApproachingEnabled")):
+            payload = bytearray(8)
+            payload[index] = mask
+            decoded = decode_toyota_bsm(0x3F6, 0, payload)
+            self.assertEqual({key for key, value in decoded.items() if value}, {expected})
+        self.assertIsNone(decode_toyota_bsm(0x3F6, 2, bytes(8)))
+        self.assertIsNone(decode_toyota_bsm(0x3F6, 0, bytes(7)))
+        self.assertIsNone(decode_toyota_bsm(0x123, 0, bytes(8)))
+
+    def test_raw_bsm_freshness_and_capability(self):
+        reader = make_reader()
+        reader._supported = True
+        reader._read_state()
+        reader._raw_bsm = ({"leftAdjacent": True, "rightApproaching": False}, time.monotonic())
+        self.assertIs(reader.telemetry_snapshot()["signals"]["leftAdjacent"], True)
+        self.assertIs(reader.telemetry_snapshot()["signals"]["rightApproaching"], False)
+        reader._raw_bsm = ({"leftAdjacent": True}, time.monotonic() - 3)
+        self.assertNotIn("leftAdjacent", reader.telemetry_snapshot()["signals"])
+        reader._raw_bsm = ({"leftAdjacent": True}, time.monotonic())
+        reader._supported = False
+        self.assertNotIn("leftAdjacent", reader.telemetry_snapshot()["signals"])
+
     def test_allowlist_and_blindspot_capability(self):
         reader = make_reader()
         reader._read_state()
