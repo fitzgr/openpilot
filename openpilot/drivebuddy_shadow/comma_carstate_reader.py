@@ -5,6 +5,8 @@ import threading
 import time
 
 NUMERIC_SIGNALS = ("vEgo", "aEgo", "steeringAngleDeg")
+# The Toyota DBC documents BSM detection above 10 mph.
+BSM_MIN_SPEED_MPS = 4.4704
 BOOLEAN_SIGNALS = ("standstill", "brakePressed", "gasPressed", "leftBlinker", "rightBlinker")
 
 
@@ -78,14 +80,14 @@ class CommaCarStateReader:
                 continue
             for frame in event.can:
                 decoded = decode_toyota_bsm(frame.address, frame.src, frame.dat)
-                if decoded is not None:
+                if decoded is not None and (self._raw_bsm is None or captured_mono >= self._raw_bsm[1]):
                     self._raw_bsm = (decoded, captured_mono)
 
     def _read_state(self):
         sm = self._subscriber
         sm.update(500)
         with self._lock:
-            if self._can_socket is not None:
+            if self._supported and self._can_socket is not None:
                 try:
                     self._read_bsm()
                 except Exception:
@@ -98,6 +100,7 @@ class CommaCarStateReader:
                 captured_mono = sm.logMonoTime["carState"] / 1e9
                 age = time.monotonic() - captured_mono
                 if not 0 <= age <= self.STALE_AFTER_SECONDS:
+                    self._raw_bsm = None
                     self._latest = None
                     return
                 captured_ms = int((time.time() - age) * 1000)
@@ -123,6 +126,7 @@ class CommaCarStateReader:
                     with self._lock:
                         self._params_blob = None
                         self._supported = False
+                        self._raw_bsm = None
                         self._latest = None
                 next_capability_check = now + self.CAPABILITY_CHECK_SECONDS
 
@@ -130,22 +134,28 @@ class CommaCarStateReader:
                 self._read_state()
             except Exception:
                 with self._lock:
+                    self._raw_bsm = None
                     self._latest = None
                 time.sleep(0.25)
 
-    def _fresh_sample(self):
+    def _fresh_sample(self, include_bsm=False):
         latest = self._latest
-        if latest is not None and 0 <= time.monotonic() - latest[2] <= self.STALE_AFTER_SECONDS:
+        now_mono = time.monotonic()
+        if latest is not None and 0 <= now_mono - latest[2] <= self.STALE_AFTER_SECONDS:
             signals = latest[0].copy()
             raw = self._raw_bsm
-            if self._supported and raw is not None and 0 <= time.monotonic() - raw[1] <= self.STALE_AFTER_SECONDS:
-                signals.update(raw[0])
+            if include_bsm and self._supported and raw is not None:
+                age = now_mono - raw[1]
+                if 0 <= age <= self.STALE_AFTER_SECONDS:
+                    signals.update(raw[0])
+                    signals["bsmCapturedAtMs"] = int((time.time() - age) * 1000)
+                    signals["bsmDetectionActive"] = signals.get("vEgo", 0) > BSM_MIN_SPEED_MPS
             return signals, latest[1]
         return {}, None
 
     def telemetry_snapshot(self):
         with self._lock:
-            signals, captured_ms = self._fresh_sample()
+            signals, captured_ms = self._fresh_sample(include_bsm=True)
             return {
                 "schema": "drivebuddy.vehicle_telemetry.v1",
                 "mode": "shadow_only",

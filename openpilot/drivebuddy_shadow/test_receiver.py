@@ -188,6 +188,14 @@ class HTTPReceiverTests(unittest.TestCase):
     def test_telemetry_response_and_provider_failure(self):
         request = Request(self.endpoint + "/v1/telemetry", headers={"X-DriveBuddy-Token": self.token})
         reader = make_reader()
+        reader._supported = True
+        reader._can_socket = object()
+        frame = SimpleNamespace(address=0x3F6, src=0, dat=bytes([0x81, 0x84, 0, 0, 0, 0, 0, 0]))
+        captured_ns = time.monotonic_ns() - 300_000_000
+        reader._receive_can = Mock(side_effect=[
+            SimpleNamespace(valid=True, logMonoTime=captured_ns, can=[frame]),
+            None,
+        ])
         reader._read_state()
         self.telemetry.side_effect = (reader.telemetry_snapshot(), RuntimeError("private error"))
         with urlopen(request, timeout=3) as response:
@@ -203,6 +211,12 @@ class HTTPReceiverTests(unittest.TestCase):
         self.assertIs(payload["available"], True)
         self.assertAlmostEqual(payload["capturedAtMs"], time.time() * 1000, delta=1000)
         self.assertEqual(payload["signals"]["vEgo"], 12.5)
+        for field, expected in (("leftAdjacent", True), ("rightAdjacent", False),
+                                ("leftApproaching", False), ("rightApproaching", True),
+                                ("bsmAdjacentEnabled", True), ("bsmApproachingEnabled", True),
+                                ("bsmDetectionActive", True)):
+            self.assertIs(payload["signals"][field], expected)
+        self.assertAlmostEqual(payload["capturedAtMs"] - payload["signals"]["bsmCapturedAtMs"], 300, delta=100)
         with urlopen(request, timeout=3) as response:
             unavailable = json.load(response)
         self.assertIs(unavailable["available"], False)
@@ -255,10 +269,14 @@ class CarStateReaderTests(unittest.TestCase):
         self.assertIs(reader.telemetry_snapshot()["signals"]["leftAdjacent"], True)
         self.assertIs(reader.telemetry_snapshot()["signals"]["rightApproaching"], False)
         reader._raw_bsm = ({"leftAdjacent": True}, time.monotonic() - 3)
-        self.assertNotIn("leftAdjacent", reader.telemetry_snapshot()["signals"])
+        signals = reader.telemetry_snapshot()["signals"]
+        self.assertNotIn("leftAdjacent", signals)
+        self.assertNotIn("bsmCapturedAtMs", signals)
         reader._raw_bsm = ({"leftAdjacent": True}, time.monotonic())
         reader._supported = False
-        self.assertNotIn("leftAdjacent", reader.telemetry_snapshot()["signals"])
+        signals = reader.telemetry_snapshot()["signals"]
+        self.assertNotIn("leftAdjacent", signals)
+        self.assertNotIn("bsmCapturedAtMs", signals)
 
     def test_allowlist_and_blindspot_capability(self):
         reader = make_reader()
