@@ -211,3 +211,16 @@ and one listener on port 8765, then verify telemetry from Drive Buddy.
 3. If the UI is unusable, use [comma's factory flashing
    procedure](https://comma.ai/support/flash-your-comma), then reinstall stock
    openpilot. Factory flashing erases on-device software and data.
+
+
+### Wi-Fi recovery
+
+While the locally opted-in bridge is running, a bounded background helper
+requests a fresh Wi-Fi scan every 15 seconds if wlan0 is disconnected and
+NetworkManager device autoconnect is allowed with at least one saved Wi-Fi
+autoconnect profile. It does not activate a profile, force a switch, enable
+the radio, change credentials, or bypass a manual disconnect. NetworkManager
+continues to choose eligible saved networks, including the phone hotspot.
+Failures back off to 60 seconds. The receiver continues independently.
+This is an experimental connectivity-only change; verify on bench/parked
+hardware with the hotspot switched off and on, without opening Wi-Fi settings.

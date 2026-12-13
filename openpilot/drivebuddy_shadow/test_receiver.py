@@ -337,3 +337,32 @@ class CarStateReaderTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class WifiRecoveryTests(unittest.TestCase):
+    def test_disconnected_with_saved_auto_profile_requests_scan(self):
+        from openpilot.drivebuddy_shadow.wifi_recovery import recover_once
+        state = "GENERAL.STATE:30 (disconnected)\nGENERAL.AUTOCONNECT:yes"
+        run = Mock(side_effect=[state, "802-11-wireless:yes", state, ""])
+        self.assertEqual(recover_once(run), "scan-requested")
+        run.assert_called_with("device", "wifi", "rescan", "ifname", "wlan0")
+
+    def test_does_not_scan_during_connection_or_manual_disconnect(self):
+        from openpilot.drivebuddy_shadow.wifi_recovery import recover_once
+        for state in [20, 40, 70, 100, 120]:
+            run = Mock(return_value=f"GENERAL.STATE:{state} (state)\nGENERAL.AUTOCONNECT:yes")
+            self.assertEqual(recover_once(run), "not-disconnected")
+            self.assertEqual(run.call_count, 1)
+        run = Mock(return_value="GENERAL.STATE:30 (disconnected)\nGENERAL.AUTOCONNECT:no")
+        self.assertEqual(recover_once(run), "autoconnect-disabled")
+        self.assertEqual(run.call_count, 1)
+
+    def test_no_eligible_profile_and_connection_race(self):
+        from openpilot.drivebuddy_shadow.wifi_recovery import recover_once
+        state = "GENERAL.STATE:30 (disconnected)\nGENERAL.AUTOCONNECT:yes"
+        run = Mock(side_effect=[state, "802-11-wireless:no\nethernet:yes"])
+        self.assertEqual(recover_once(run), "no-saved-auto-profile")
+        self.assertEqual(run.call_count, 2)
+        run = Mock(side_effect=[state, "wifi:yes", "GENERAL.STATE:40 (connecting)\nGENERAL.AUTOCONNECT:yes"])
+        self.assertEqual(recover_once(run), "state-changed")
+        self.assertEqual(run.call_count, 3)
