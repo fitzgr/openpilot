@@ -15,7 +15,7 @@ vendored opendbc and msgq. The bridge is off by default.
   500 ms while live. The `drivebuddy.vehicle_telemetry.v1` response has
   `mode: shadow_only`, `appliedToVehicle: false`, `available`, a Unix-epoch
   `capturedAtMs`, and a flat `signals` object. The fixed allowlist contains
-  `vEgo` (m/s), `aEgo` (m/s²), `steeringAngleDeg` (degrees), `standstill`,
+  `vEgo` (m/s), optional `vEgoCluster` (m/s, openpilot display estimate, not a direct instrument reading), `aEgo` (m/s²), `steeringAngleDeg` (degrees), `standstill`,
   `brakePressed`, `gasPressed`, `leftBlinker`, and `rightBlinker`.
   `leftBlindspot` and `rightBlindspot` are present only with confirmed Toyota
   BSM capability. Non-finite numeric readings are omitted.

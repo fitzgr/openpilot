@@ -125,6 +125,7 @@ bridge.main()
         def car_state(left, right, *, valid=True, old=False):
           message = messaging.new_message("carState", valid=valid)
           message.carState.vEgo = 12.5
+          message.carState.vEgoCluster = 12.6875
           message.carState.leftBlindspot = left
           message.carState.rightBlindspot = right
           if old:
@@ -158,6 +159,7 @@ bridge.main()
             set_params(brand, flags, not_car)
             telemetry = wait_for(unavailable, send=lambda: car_state(True, True), telemetry_available=True)
             self.assertEqual(telemetry["signals"]["vEgo"], 12.5)
+            self.assertEqual(telemetry["signals"]["vEgoCluster"], 12.6875)
             self.assertNotIn("leftBlindspot", telemetry["signals"])
             self.assertNotIn("rightBlindspot", telemetry["signals"])
 

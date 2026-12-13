@@ -294,6 +294,19 @@ class CarStateReaderTests(unittest.TestCase):
         self.assertIs(reader.snapshot()["vehicleCapabilityConfirmed"], True)
         self.assertEqual(telemetry["capturedAtMs"], reader.telemetry_snapshot()["capturedAtMs"])
 
+    def test_cluster_estimate_is_separate_from_vehicle_speed(self):
+        reader = make_reader()
+        state = reader._subscriber["carState"]
+        state.vEgoCluster = 12.6875
+        reader._read_state()
+        signals = reader.telemetry_snapshot()["signals"]
+        self.assertEqual(signals["vEgo"], 12.5)
+        self.assertEqual(signals["vEgoCluster"], 12.6875)
+        for invalid in (float("nan"), float("inf"), -1.0):
+            state.vEgoCluster = invalid
+            reader._read_state()
+            self.assertNotIn("vEgoCluster", reader.telemetry_snapshot()["signals"])
+
     def test_no_sample_invalid_dead_expired_or_future(self):
         reader = make_reader()
         self.assertFalse(reader.telemetry_snapshot()["available"])

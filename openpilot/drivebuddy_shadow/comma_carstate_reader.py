@@ -109,6 +109,11 @@ class CommaCarStateReader:
                     value = float(getattr(state, name))
                     if math.isfinite(value):
                         signals[name] = value
+                # Display estimate only. Toyota derives this from wheel speed; it
+                # is not a direct reading of the physical instrument cluster.
+                cluster = float(getattr(state, "vEgoCluster", float("nan")))
+                if math.isfinite(cluster) and cluster >= 0:
+                    signals["vEgoCluster"] = cluster
                 for name in BOOLEAN_SIGNALS:
                     signals[name] = bool(getattr(state, name))
                 if self._supported:
