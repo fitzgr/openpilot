@@ -24,6 +24,16 @@ def decode_toyota_bsm(address, bus, data):
     }
 
 
+def decode_toyota_speed(address, bus, data):
+    """Toyota SPEED (0xB4), DBC Motorola 47|16, 0.01 km/h."""
+    if address != 0xB4 or bus != 0 or len(data) != 8:
+        return None
+    if (address + len(data) + sum(data[:-1])) & 0xFF != data[-1]:
+        return None
+    speed = int.from_bytes(data[5:7], "big") / 100
+    return speed if 0 <= speed <= 250 else None
+
+
 class CommaCarStateReader:
     STALE_AFTER_SECONDS = 2.0
     CAPABILITY_CHECK_SECONDS = 1.0
@@ -42,6 +52,8 @@ class CommaCarStateReader:
         self._can_socket = messaging.sub_sock("can")
         self._receive_can = messaging.recv_one_or_none
         self._raw_bsm = None
+        self._raw_speed = None
+        self._toyota = False
         self._lock = threading.Lock()
         self._latest = None
         self._supported = False
@@ -53,10 +65,12 @@ class CommaCarStateReader:
             return
 
         supported = False
+        toyota = False
         if blob:
             try:
                 with self._car_params.from_bytes(blob) as params:
-                    supported = params.brand == "toyota" and not params.notCar and bool(params.flags & self._bsm_flag)
+                    toyota = params.brand == "toyota" and not params.notCar
+                    supported = toyota and bool(params.flags & self._bsm_flag)
             except Exception:
                 # Malformed or incompatible CarParams must never enable telemetry.
                 pass
@@ -64,6 +78,8 @@ class CommaCarStateReader:
         with self._lock:
             self._params_blob = blob
             self._supported = supported
+            self._toyota = toyota
+            self._raw_speed = None
             self._raw_bsm = None
             self._latest = None
 
@@ -79,7 +95,11 @@ class CommaCarStateReader:
             if not 0 <= time.monotonic() - captured_mono <= self.STALE_AFTER_SECONDS:
                 continue
             for frame in event.can:
-                decoded = decode_toyota_bsm(frame.address, frame.src, frame.dat)
+                if self._toyota:
+                    speed = decode_toyota_speed(frame.address, frame.src, frame.dat)
+                    if speed is not None and (self._raw_speed is None or captured_mono >= self._raw_speed[1]):
+                        self._raw_speed = (speed, captured_mono)
+                decoded = decode_toyota_bsm(frame.address, frame.src, frame.dat) if self._supported else None
                 if decoded is not None and (self._raw_bsm is None or captured_mono >= self._raw_bsm[1]):
                     self._raw_bsm = (decoded, captured_mono)
 
@@ -87,12 +107,14 @@ class CommaCarStateReader:
         sm = self._subscriber
         sm.update(500)
         with self._lock:
-            if self._supported and self._can_socket is not None:
+            if (self._supported or self._toyota) and self._can_socket is not None:
                 try:
                     self._read_bsm()
                 except Exception:
+                    self._raw_speed = None
                     self._raw_bsm = None
             if not sm.alive["carState"] or not sm.valid["carState"]:
+                self._raw_speed = None
                 self._raw_bsm = None
                 self._latest = None
             elif sm.updated["carState"]:
@@ -100,6 +122,7 @@ class CommaCarStateReader:
                 captured_mono = sm.logMonoTime["carState"] / 1e9
                 age = time.monotonic() - captured_mono
                 if not 0 <= age <= self.STALE_AFTER_SECONDS:
+                    self._raw_speed = None
                     self._raw_bsm = None
                     self._latest = None
                     return
@@ -146,6 +169,8 @@ class CommaCarStateReader:
                     with self._lock:
                         self._params_blob = None
                         self._supported = False
+                        self._toyota = False
+                        self._raw_speed = None
                         self._raw_bsm = None
                         self._latest = None
                 next_capability_check = now + self.CAPABILITY_CHECK_SECONDS
@@ -154,6 +179,7 @@ class CommaCarStateReader:
                 self._read_state()
             except Exception:
                 with self._lock:
+                    self._raw_speed = None
                     self._raw_bsm = None
                     self._latest = None
                 time.sleep(0.25)
@@ -163,6 +189,12 @@ class CommaCarStateReader:
         now_mono = time.monotonic()
         if latest is not None and 0 <= now_mono - latest[2] <= self.STALE_AFTER_SECONDS:
             signals = latest[0].copy()
+            speed = self._raw_speed
+            if include_bsm and self._toyota and speed is not None:
+                age = now_mono - speed[1]
+                if 0 <= age <= self.STALE_AFTER_SECONDS:
+                    signals["toyotaCanSpeedKph"] = speed[0]
+                    signals["toyotaCanSpeedCapturedAtMs"] = int((time.time() - age) * 1000)
             raw = self._raw_bsm
             if include_bsm and self._supported and raw is not None:
                 age = now_mono - raw[1]

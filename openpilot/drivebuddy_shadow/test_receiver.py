@@ -232,6 +232,8 @@ def make_reader():
     reader._params_blob = None
     reader._can_socket = None
     reader._raw_bsm = None
+    reader._raw_speed = None
+    reader._toyota = False
     state = SimpleNamespace(vEgo=12.5, aEgo=float("nan"), steeringAngleDeg=1.5, standstill=False,
                             brakePressed=False, gasPressed=True, leftBlinker=True, rightBlinker=False,
                             leftBlindspot=True, rightBlindspot=False, privateField="ignored")
@@ -248,6 +250,27 @@ def make_reader():
 
 
 class CarStateReaderTests(unittest.TestCase):
+    def test_toyota_can_speed_decode_and_freshness(self):
+        from openpilot.drivebuddy_shadow.comma_carstate_reader import decode_toyota_speed
+        data = bytearray(8)
+        data[5:7] = (8750).to_bytes(2, "big")
+        data[-1] = (0xB4 + len(data) + sum(data[:-1])) & 255
+        self.assertEqual(decode_toyota_speed(0xB4, 0, data), 87.5)
+        self.assertIsNone(decode_toyota_speed(0xB4, 2, data))
+        self.assertIsNone(decode_toyota_speed(0xB4, 0, data[:-1]))
+        data[-1] ^= 1
+        self.assertIsNone(decode_toyota_speed(0xB4, 0, data))
+        reader = make_reader()
+        reader._toyota = True
+        reader._read_state()
+        reader._raw_speed = (87.5, time.monotonic())
+        self.assertEqual(reader.telemetry_snapshot()["signals"]["toyotaCanSpeedKph"], 87.5)
+        reader._raw_speed = (87.5, time.monotonic() - 3)
+        self.assertNotIn("toyotaCanSpeedKph", reader.telemetry_snapshot()["signals"])
+        reader._raw_speed = (87.5, time.monotonic())
+        reader._toyota = False
+        self.assertNotIn("toyotaCanSpeedKph", reader.telemetry_snapshot()["signals"])
+
     def test_raw_toyota_bsm_distinguishes_each_bit_and_rejects_other_frames(self):
         from openpilot.drivebuddy_shadow.comma_carstate_reader import decode_toyota_bsm
         for index, mask, expected in ((0, 1, "leftAdjacent"), (0, 2, "rightAdjacent"),
