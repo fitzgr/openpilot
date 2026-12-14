@@ -65,6 +65,9 @@ bridge.main()
       self.addCleanup(shm_path.rmdir)
       self.addCleanup((shm_path / "carState").unlink, missing_ok=True)
       self.addCleanup((shm_path / "can").unlink, missing_ok=True)
+      from openpilot.drivebuddy_shadow.aux_telemetry_reader import FIELDS
+      for stream in FIELDS:
+        self.addCleanup((shm_path / stream).unlink, missing_ok=True)
       config_dir = Path(directory)
       pythonpath = os.pathsep.join(filter(None, (str(Path.cwd()), os.environ.get("PYTHONPATH"))))
       with patch.dict(os.environ, OPENPILOT_PREFIX=prefix, PYTHONPATH=pythonpath), \
@@ -86,7 +89,7 @@ bridge.main()
           (config_dir / "token").unlink()
           self.assertFalse(process.should_run(True, None, None))
           (config_dir / "token").write_text(TOKEN, encoding="utf-8")
-        publisher = messaging.PubMaster(["carState"])
+        publisher = messaging.PubMaster(["carState", "radarState"])
 
         def set_params(brand, flags, not_car=False):
           # Match production's atomic replacement of a Params value.
@@ -137,6 +140,21 @@ bridge.main()
         try:
           wait_for(unavailable)
           self.assertFalse(read_status(endpoint="telemetry")["available"])
+          self.assertFalse(read_status(endpoint="telemetry/radarState")["available"])
+          deadline = time.monotonic() + 4
+          while time.monotonic() < deadline:
+            message = messaging.new_message("radarState", valid=True)
+            message.radarState.leadOne.present = True
+            message.radarState.leadOne.dRel = 42.5
+            publisher.send("radarState", message)
+            sample = read_status(endpoint="telemetry/radarState")
+            if sample["available"]:
+              self.assertIs(sample["appliedToVehicle"], False)
+              self.assertEqual(sample["signals"]["leadOne.dRel"], 42.5)
+              break
+            time.sleep(0.05)
+          else:
+            self.fail("No read-only radar sample received")
           request = Request("http://127.0.0.1:8765/v1/cruise-preview", headers={"X-DriveBuddy-Token": TOKEN},
                             data=json.dumps({"schema": SCHEMA, "mode": "shadow_only", "appliedToVehicle": False,
                                              "deltaKph": -1, "requestId": str(uuid4()), "timestampMs": int(time.time() * 1000)}).encode())
