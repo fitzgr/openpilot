@@ -114,6 +114,21 @@ class CommaCarStateReader:
                 cluster = float(getattr(state, "vEgoCluster", float("nan")))
                 if math.isfinite(cluster) and cluster >= 0:
                     signals["vEgoCluster"] = cluster
+                # Toyota cruiseState values are m/s; Openpilot vCruise values are km/h.
+                cruise = getattr(state, "cruiseState", None)
+                if cruise is not None:
+                    for name in ("enabled", "available"):
+                        value = getattr(cruise, name, None)
+                        if value is not None:
+                            signals["cruiseState." + name] = bool(value)
+                    for name in ("speed", "speedCluster"):
+                        value = float(getattr(cruise, name, float("nan")))
+                        if math.isfinite(value) and value > 0:
+                            signals["cruiseState." + name] = value
+                for name in ("vCruise", "vCruiseCluster"):
+                    value = float(getattr(state, name, float("nan")))
+                    if math.isfinite(value) and 0 < value < 250:
+                        signals[name] = value
                 for name in BOOLEAN_SIGNALS:
                     signals[name] = bool(getattr(state, name))
                 if self._supported:

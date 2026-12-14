@@ -61,7 +61,12 @@ def validate(payload, now_ms=None):
     }
 
 
-def make_handler(token, log_path, blindspot_provider=None, telemetry_provider=None, receipt_writer=None):
+def make_handler(token, log_path, blindspot_provider=None, telemetry_provider=None, receipt_writer=None, aux_provider=None):
+    if __package__:
+        from .aux_telemetry_reader import FIELDS
+    else:
+        from aux_telemetry_reader import FIELDS
+    aux_paths = {"/v1/telemetry/" + name: name for name in FIELDS}
     lock = threading.Lock()
     last_message = {"record": None}
 
@@ -71,10 +76,21 @@ def make_handler(token, log_path, blindspot_provider=None, telemetry_provider=No
             return bool(token) and hmac.compare_digest(supplied.encode("utf-8"), token.encode("utf-8"))
 
         def do_GET(self):
-            if self.path not in ("/v1/status", "/v1/blindspots", "/v1/console", "/v1/telemetry", "/v1/sign-suggestions"):
+            if self.path not in ("/v1/status", "/v1/blindspots", "/v1/console", "/v1/telemetry", "/v1/sign-suggestions") and self.path not in aux_paths:
                 return self.respond(404, {"error": "unknown path", "appliedToVehicle": False})
             if not self.authorized():
                 return self.respond(401, {"error": "unauthorized", "appliedToVehicle": False})
+            if self.path in aux_paths:
+                stream = aux_paths[self.path]
+                try:
+                    snapshot = aux_provider(stream) if aux_provider else None
+                except Exception:
+                    snapshot = None
+                return self.respond(200, snapshot or {
+                    "schema": "drivebuddy.aux_telemetry.v1", "mode": "shadow_only",
+                    "source": "openpilot." + stream, "appliedToVehicle": False,
+                    "available": False, "capturedAtMs": None, "signals": {},
+                })
             if self.path == "/v1/sign-suggestions":
                 return self.respond(200, {
                     "schema": "drivebuddy.sign_suggestions.v1",
@@ -234,8 +250,14 @@ def serve(host, port, token, log_path, read_carstate=False, receipt_writer=None)
             reader = CommaCarStateReader()
         except Exception as exc:
             print(f"Drive Buddy carState unavailable ({type(exc).__name__})", flush=True)
+    aux = None
+    if reader is not None:
+        from openpilot.drivebuddy_shadow.aux_telemetry_reader import AuxTelemetryReader
+        aux = AuxTelemetryReader()
+        aux.start()
     handler = make_handler(token, log_path, reader.snapshot if reader else None,
-                           reader.telemetry_snapshot if reader else None, receipt_writer=receipt_writer)
+                           reader.telemetry_snapshot if reader else None, receipt_writer=receipt_writer,
+                           aux_provider=aux.snapshot if aux else None)
     with ThreadingHTTPServer((host, port), handler) as server:
         if reader is None:
             server.serve_forever()
@@ -247,6 +269,8 @@ def serve(host, port, token, log_path, read_carstate=False, receipt_writer=None)
         try:
             reader.run()
         finally:
+            if aux is not None:
+                aux.stop()
             server.shutdown()
             http_thread.join()
 
