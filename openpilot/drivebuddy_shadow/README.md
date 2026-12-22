@@ -224,3 +224,16 @@ continues to choose eligible saved networks, including the phone hotspot.
 Failures back off to 60 seconds. The receiver continues independently.
 This is an experimental connectivity-only change; verify on bench/parked
 hardware with the hotspot switched off and on, without opening Wi-Fi settings.
+
+
+### Driver monitoring (read-only)
+
+Authenticated GET /v1/telemetry/driverMonitoringState exposes the existing
+monitoring policy, graded alert, awareness, face detection, distraction
+reasons, calibration, counters and wheel interaction. GET
+/v1/telemetry/driverStateV2 exposes bounded scalar model scores for each
+seating side. Both use the existing auxiliary telemetry schema and two-second
+freshness enforcement. No images, raw prediction tensors, face coordinates
+or video are transferred. These are diagnostic model outputs, not independent
+proof of driver attention. The original driver monitoring policy and vehicle
+controls are unchanged.

@@ -6,9 +6,24 @@ import time
 FIELDS = {
     "radarState": ("leadOne.present", "leadOne.dRel", "leadOne.vRel", "leadOne.vLead", "leadOne.radar",
                    "leadTwo.present", "leadTwo.dRel", "leadTwo.vRel", "leadTwo.vLead", "leadTwo.radar"),
-    "driverMonitoringState": ("alertLevel", "activePolicy", "lockout", "visionPolicyState.faceDetected",
-                              "visionPolicyState.isDistracted", "visionPolicyState.awarenessPercent",
+    "driverMonitoringState": ("alertLevel", "activePolicy", "lockout", "lockoutCount",
+                              "lockoutMinutesRemaining", "alert3Count", "noResponseCount",
+                              "noResponseForceDecel", "alwaysOn", "alwaysOnLockout", "isRHD",
+                              "visionPolicyState.faceDetected", "visionPolicyState.isDistracted",
+                              "visionPolicyState.awarenessPercent", "visionPolicyState.distractedTypes.pose",
+                              "visionPolicyState.distractedTypes.eye", "visionPolicyState.distractedTypes.phone",
+                              "visionPolicyState.pose.pitch", "visionPolicyState.pose.yaw",
+                              "visionPolicyState.pose.calibrated", "visionPolicyState.pose.uncertainty",
+                              "visionPolicyState.wheeltouchFallbackPercent",
+                              "visionPolicyState.uncertainOffroadAlertPercent",
                               "wheeltouchPolicyState.awarenessPercent", "wheeltouchPolicyState.driverInteracting"),
+    # Only scalar model outputs; never expose images, face coordinates, or raw predictions.
+    "driverStateV2": ("frameId", "modelExecutionTime", "wheelOnRightProb") + tuple(
+        side + "." + field
+        for side in ("leftDriverData", "rightDriverData")
+        for field in ("faceProb", "leftEyeProb", "rightEyeProb", "leftBlinkProb",
+                      "rightBlinkProb", "sunglassesProb", "phoneProb", "sleepProb")
+    ),
     "selfdriveState": ("enabled", "active", "engageable", "state", "alertStatus"),
     "longitudinalPlan": ("hasLead", "fcw", "aTarget", "shouldStop"),
 }

@@ -34,6 +34,28 @@ class AuxTelemetryTests(unittest.TestCase):
         self.assertEqual(signals["visionPolicyState.awarenessPercent"], 90)
         self.assertNotIn("visionPolicyState.privateFrame", signals)
 
+    def test_driver_model_scores_are_scalar_and_no_biometric_geometry_or_frames(self):
+        model = NS(frameId=123, rawPredictions=b"private",
+                   leftDriverData=NS(faceProb=0.9, phoneProb=0.12, sleepProb=0.02,
+                                     facePosition=[1, 2], leftBlinkProb=0.1),
+                   rightDriverData=NS(faceProb=float("nan")))
+        signals = extract_signals("driverStateV2", model)
+        self.assertEqual(signals["leftDriverData.sleepProb"], 0.02)
+        self.assertEqual(signals["leftDriverData.phoneProb"], 0.12)
+        self.assertNotIn("rawPredictions", signals)
+        self.assertNotIn("leftDriverData.facePosition", signals)
+        self.assertNotIn("rightDriverData.faceProb", signals)
+
+    def test_distracted_types_and_alerts(self):
+        dm = NS(alertLevel="two", activePolicy="vision", lockout=False,
+                visionPolicyState=NS(distractedTypes=NS(pose=True, eye=False, phone=False),
+                                     pose=NS(pitch=0.1, yaw=-0.2, uncertainty=0.03)))
+        signals = extract_signals("driverMonitoringState", dm)
+        self.assertEqual(signals["alertLevel"], "two")
+        self.assertIs(signals["visionPolicyState.distractedTypes.pose"], True)
+        self.assertIs(signals["visionPolicyState.distractedTypes.phone"], False)
+        self.assertEqual(signals["visionPolicyState.pose.yaw"], -0.2)
+
     def test_stale_sample_is_unavailable(self):
         reader = AuxTelemetryReader()
         reader._samples["radarState"] = (time.monotonic() - 3, 1000, {"leadOne.present": True})
