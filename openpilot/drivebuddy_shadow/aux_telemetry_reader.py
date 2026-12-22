@@ -25,6 +25,8 @@ FIELDS = {
                       "rightBlinkProb", "sunglassesProb", "phoneProb", "sleepProb")
     ),
     "selfdriveState": ("enabled", "active", "engageable", "state", "alertStatus"),
+    # Diagnostic only: native device state is never an authorization to install or reboot.
+    "deviceState": ("started",),
     "longitudinalPlan": ("hasLead", "fcw", "aTarget", "shouldStop"),
 }
 

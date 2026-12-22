@@ -56,6 +56,11 @@ class AuxTelemetryTests(unittest.TestCase):
         self.assertIs(signals["visionPolicyState.distractedTypes.phone"], False)
         self.assertEqual(signals["visionPolicyState.pose.yaw"], -0.2)
 
+    def test_native_device_state_is_read_only_scalar(self):
+        self.assertEqual(extract_signals("deviceState", NS(started=True, privateData="ignored")), {"started": True})
+        self.assertEqual(extract_signals("deviceState", NS(started=False)), {"started": False})
+        self.assertEqual(extract_signals("deviceState", NS()), {})
+
     def test_stale_sample_is_unavailable(self):
         reader = AuxTelemetryReader()
         reader._samples["radarState"] = (time.monotonic() - 3, 1000, {"leadOne.present": True})

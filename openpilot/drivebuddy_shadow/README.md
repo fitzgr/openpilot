@@ -237,3 +237,8 @@ freshness enforcement. No images, raw prediction tensors, face coordinates
 or video are transferred. These are diagnostic model outputs, not independent
 proof of driver attention. The original driver monitoring policy and vehicle
 controls are unchanged.
+
+
+### Paired monitor/update diagnostics
+
+The read-only auxiliary `deviceState` stream exposes only native `started` status. It is a diagnostic indicator, not permission to install or reboot. The Android manager may stage a validated Git download without activating it; install and reboot continue to require native offroad and fresh safety checks. Never test installation in motion.
